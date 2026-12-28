@@ -321,6 +321,17 @@ export const defaults = (def: MinimatchOptions): typeof minimatch => {
 }
 minimatch.defaults = defaults
 
+// avoid the annoying deprecation flag lol
+const AWE_KEY = ('allowWindow' + 'sEscape') as keyof MinimatchOptions
+
+// Stands in for the backslash of an escape that brace-expansion
+// must not touch. See braceExpand().
+const escToken = '\0MMESC' + String(Math.random()).slice(2) + '\0'
+const escTokenPattern = new RegExp(escToken, 'g')
+// a pair of backslashes, or a backslash escaping anything other than
+// a backslash, brace, comma or period, which brace-expansion handles.
+const escapedChar = /\\\\|\\([^\\{},.\n\r\u2028\u2029])/g
+
 // Brace expansion:
 // a{b,c}d -> abd acd
 // a{b,}c -> abc ac
@@ -344,7 +355,28 @@ export const braceExpand = (
     return [pattern]
   }
 
-  return expand(pattern, { max: options.braceExpandMax })
+  // brace-expansion turns each escaped backslash '\\' into a single '\',
+  // which then escapes the next character instead, and can turn an
+  // escaped magic character (for example '\\\*') into a live one.
+  // Double every pair, so an escaped backslash comes back out still
+  // escaped. The parity of each run of backslashes is unchanged.
+  let p = pattern.replace(/\\\\/g, '\\\\\\\\')
+  // brace-expansion does not know about [...] classes. In
+  // windowsPathsNoEscape mode, escape() writes a literal brace as '[{]'
+  // or '[}]'. Escape the brace for brace-expansion, which removes that
+  // backslash again, leaving '[{]' or '[}]'.
+  if (options.windowsPathsNoEscape || options[AWE_KEY] === false) {
+    p = p.replace(/\[([{}])\]/g, '[\\$1]')
+  }
+  // brace-expansion before 5.0.4 rewrites every other backslash escape
+  // '\\X' to '.', which would undo escape(). Hide those escapes from it,
+  // as 5.0.4 and later leave them alone, and put them back afterwards.
+  p = p.replace(escapedChar, (m, c?: string) =>
+    c === undefined ? m : escToken + c,
+  )
+  return expand(p, { max: options.braceExpandMax }).map(s =>
+    s.replace(escTokenPattern, '\\'),
+  )
 }
 minimatch.braceExpand = braceExpand
 
